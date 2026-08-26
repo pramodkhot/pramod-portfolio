@@ -1198,8 +1198,6 @@ function exportStoryToDoc() {
 
       return '<div class="ch">'
         + '<h2>' + escHtml('Chapter ' + (ch.chapterNumber || '?') + ': ' + (ch.title || 'Untitled')) + '</h2>'
-        + '<p class="ch-meta">' + (ch.wordCount || 0).toLocaleString() + ' words &nbsp;·&nbsp; '
-        + escHtml(ch.status || 'DRAFT') + ' &nbsp;·&nbsp; ' + formatDate(ch.createdAt) + '</p>'
         + paras
         + '</div>';
     }).join('\n');
