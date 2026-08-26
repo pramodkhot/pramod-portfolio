@@ -595,6 +595,7 @@ table.ch-table {
             <div class="panel-pills" id="panel-pills"></div>
           </div>
           <div class="panel-actions">
+            <button class="btn-ghost" id="export-btn" data-testid="export-btn" onclick="exportStoryToDoc()">⬇ Export</button>
             <a class="btn-ghost" id="edit-story-btn" data-testid="edit-story-btn" href="#" onclick="goToEditStory(event)">⚙ Edit Story</a>
             <a class="btn-primary-sm" id="add-chapter-btn" data-testid="add-chapter-btn" href="#" onclick="goToAddChapter(event)">+ Add Chapter</a>
           </div>
@@ -1171,6 +1172,83 @@ function showToast(msg, type) {
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(function() { el.classList.remove('show'); }, 3500);
+}
+
+// ── Export story to .doc ──────────────────────────────────────────────────────
+function exportStoryToDoc() {
+  var story = stories.find(function(s) { return s.id === selectedStoryId; });
+  if (!story) { showToast('Select a story first', 'error'); return; }
+  if (chapters.length === 0) { showToast('No chapters to export', 'error'); return; }
+
+  var btn = document.getElementById('export-btn');
+  if (btn) { btn.textContent = 'Exporting…'; btn.disabled = true; }
+
+  try {
+    var sorted = sortChapters(chapters.slice());
+    var lang   = LANG_MAP[story.language] || (story.language || '').toUpperCase();
+    var totalW = chapters.reduce(function(s, c) { return s + (c.wordCount || 0); }, 0);
+
+    var chaptersHtml = sorted.map(function(ch) {
+      var raw   = (ch.content || '').trim();
+      var paras = raw
+        ? raw.split(/\n{2,}/).map(function(p) {
+            return '<p>' + escHtml(p.trim()).replace(/\n/g, '<br>') + '</p>';
+          }).join('\n')
+        : '<p><em>(No content saved)</em></p>';
+
+      return '<div class="ch">'
+        + '<h2>' + escHtml('Chapter ' + (ch.chapterNumber || '?') + ': ' + (ch.title || 'Untitled')) + '</h2>'
+        + '<p class="ch-meta">' + (ch.wordCount || 0).toLocaleString() + ' words &nbsp;·&nbsp; '
+        + escHtml(ch.status || 'DRAFT') + ' &nbsp;·&nbsp; ' + formatDate(ch.createdAt) + '</p>'
+        + paras
+        + '</div>';
+    }).join('\n');
+
+    var html = '<!DOCTYPE html>\n'
+      + '<html xmlns:o="urn:schemas-microsoft-com:office:office" '
+      + 'xmlns:w="urn:schemas-microsoft-com:office:word" '
+      + 'xmlns="http://www.w3.org/TR/REC-html40">\n'
+      + '<head><meta charset="UTF-8">'
+      + '<title>' + escHtml(story.title || 'Story') + '</title>\n'
+      + '<style>\n'
+      + 'body{font-family:"Times New Roman",serif;font-size:12pt;margin:1in;line-height:1.65;color:#000}\n'
+      + 'h1{font-size:24pt;text-align:center;margin-bottom:4pt}\n'
+      + '.story-meta{text-align:center;font-size:10pt;color:#555;margin-bottom:32pt;border-bottom:1pt solid #ccc;padding-bottom:16pt}\n'
+      + 'h2{font-size:14pt;margin-top:0;margin-bottom:3pt;page-break-before:always}\n'
+      + '.ch:first-child h2{page-break-before:avoid}\n'
+      + '.ch-meta{font-size:9pt;color:#777;margin-bottom:14pt;margin-top:0}\n'
+      + 'p{margin-bottom:9pt;text-align:justify}\n'
+      + '</style></head>\n'
+      + '<body>\n'
+      + '<h1>' + escHtml(story.title || 'Untitled') + '</h1>\n'
+      + '<div class="story-meta">'
+      + escHtml(story.category || '') + ' &nbsp;·&nbsp; ' + escHtml(lang)
+      + ' &nbsp;·&nbsp; ' + sorted.length + ' chapters'
+      + ' &nbsp;·&nbsp; ' + totalW.toLocaleString() + ' words'
+      + '</div>\n'
+      + chaptersHtml + '\n'
+      + '</body></html>';
+
+    // Trigger download
+    var blob = new Blob(['﻿', html], { type: 'application/msword' });
+    var url  = URL.createObjectURL(blob);
+    var a    = document.createElement('a');
+    a.href     = url;
+    a.download = (story.title || 'story')
+      .replace(/[<>:"/\\|?*]/g, '')
+      .trim()
+      .replace(/\s+/g, '_') + '.doc';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function() { URL.revokeObjectURL(url); }, 1500);
+
+    showToast('Exported ' + sorted.length + ' chapters', 'success');
+  } catch(e) {
+    showToast('Export failed: ' + e.message, 'error');
+  } finally {
+    if (btn) { btn.textContent = '⬇ Export'; btn.disabled = false; }
+  }
 }
 
 // ── Tab switching ─────────────────────────────────────────────────────────────
