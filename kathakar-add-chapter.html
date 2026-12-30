@@ -8,6 +8,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-storage-compat.js"></script>
+<script src="kathakar-story-sync.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
 <style>
 :root {
@@ -642,15 +643,16 @@ async function saveChapter(status) {
         status,
         updatedAt: now
       });
-      await db.collection('stories').doc(storyId).update({
-        updatedAt: now
-      });
+      // Publishing or un-publishing a draft changes the published count / story visibility
+      await syncStoryChapterState(db, storyId);
       updateStatusIndicator(status);
       showToast(status === 'PUBLISHED' ? 'Chapter published!' : 'Draft saved!', 'success');
     } else {
       // ── Create mode ──────────────────────────────────────────────────────────
       var epRef  = db.collection('episodes').doc();
       var newId  = epRef.id;
+      // Use the real next number: the link's number can be stale (another tab, deleted chapters)
+      chapterNum = Math.max(chapterNum, await nextChapterNumber(db, storyId));
       var isFree = chapterNum === 1;
       await epRef.set({
         episodeId:       newId,
@@ -668,11 +670,9 @@ async function saveChapter(status) {
         commentsCount:   0,
         createdAt:       now
       });
-      // Update story's totalEpisodes and updatedAt
-      await db.collection('stories').doc(storyId).update({
-        totalEpisodes: firebase.firestore.FieldValue.increment(1),
-        updatedAt:     now
-      });
+      // Recount published chapters (drafts don't count); the first published chapter
+      // makes the story live, exactly like the app
+      await syncStoryChapterState(db, storyId);
       updateStatusIndicator(status);
       showToast(status === 'PUBLISHED' ? 'Chapter published!' : 'Draft saved!', 'success');
     }

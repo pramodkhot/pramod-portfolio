@@ -8,6 +8,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-storage-compat.js"></script>
+<script src="kathakar-story-sync.js"></script>
 <style>
 :root {
   /* Light mode (default) */
@@ -166,6 +167,14 @@ body {
 }
 .story-item-sub { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
 .story-item-pills { display: flex; gap: 4px; flex-wrap: wrap; }
+.story-item-actions { display: flex; gap: 6px; margin-top: 6px; }
+.story-act {
+  font-size: 11px; padding: 2px 8px; border-radius: 10px; cursor: pointer;
+  border: 1px solid var(--surface3); background: transparent; color: var(--muted);
+}
+.story-act:hover { background: var(--surface3); color: inherit; }
+.story-act.danger:hover { border-color: var(--red); color: var(--red); }
+.story-act:disabled { opacity: .4; cursor: default; }
 .pill {
   display: inline-block; padding: 2px 7px; border-radius: 100px;
   font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px;
@@ -796,6 +805,12 @@ async function loadStories() {
   }
 }
 
+// UNPUBLISHED is the stored value (same as the app); writers see it as HIDDEN
+function statusLabel(st) {
+  st = String(st || 'DRAFT').toUpperCase();
+  return st === 'UNPUBLISHED' ? 'HIDDEN' : st;
+}
+
 function renderStoryList() {
   var listEl = document.getElementById('story-list');
   if (stories.length === 0) {
@@ -817,12 +832,38 @@ function renderStoryList() {
       + '<div class="story-item-title">' + escHtml(s.title || 'Untitled') + '</div>'
       + '<div class="story-item-sub">' + totalEp + ' ch &middot; ' + escHtml(s.category || '') + '</div>'
       + '<div class="story-item-pills">'
-      + '<span class="pill ' + statusClass + '">' + escHtml(s.status || 'DRAFT') + '</span>'
+      + '<span class="pill ' + statusClass + '">' + escHtml(statusLabel(s.status)) + '</span>'
       + (lang ? '<span class="pill pill-lang">' + escHtml(lang) + '</span>' : '')
       + '</div>'
+      + storyActionsHtml(s)
       + '</div>'
       + '</div>';
   }).join('');
+}
+
+// Hide/Show + Delete buttons under each story in the sidebar
+function storyActionsHtml(s) {
+  var st = String(s.status || 'DRAFT').toUpperCase();
+  var id = escAttr(s.id);
+  var vis = st === 'PUBLISHED'
+    ? '<button class="story-act" title="Hide from readers" onclick="listToggleVisibility(event,\'' + id + '\')">Hide</button>'
+    : '<button class="story-act" title="' + (st === 'SUSPENDED' ? 'Suspended by an admin' : 'Show to readers')
+      + '" onclick="listToggleVisibility(event,\'' + id + '\')"' + (st === 'SUSPENDED' ? ' disabled' : '') + '>Show</button>';
+  return '<div class="story-item-actions">' + vis
+    + '<button class="story-act danger" title="Delete story and all chapters" onclick="listDeleteStory(event,\'' + id + '\')">Delete</button>'
+    + '</div>';
+}
+
+async function listToggleVisibility(ev, storyId) {
+  ev.stopPropagation();
+  if (selectedStoryId !== storyId) await selectStory(storyId);
+  await togglePublishStatus();
+}
+
+async function listDeleteStory(ev, storyId) {
+  ev.stopPropagation();
+  if (selectedStoryId !== storyId) await selectStory(storyId);
+  startDeleteStory();  // same 2-step confirmation as Settings
 }
 
 // ── Select story ─────────────────────────────────────────────────────────────
@@ -844,7 +885,7 @@ async function selectStory(storyId) {
   var lang = LANG_MAP[story.language] || (story.language || '').toUpperCase().substring(0,2);
   var statusClass = story.status === 'PUBLISHED' ? 'pill-pub' : 'pill-draft';
   document.getElementById('panel-pills').innerHTML =
-    '<span class="pill ' + statusClass + '">' + escHtml(story.status || 'DRAFT') + '</span>'
+    '<span class="pill ' + statusClass + '">' + escHtml(statusLabel(story.status)) + '</span>'
     + (lang ? ' <span class="pill pill-lang">' + escHtml(lang) + '</span>' : '')
     + (story.category ? ' <span class="pill pill-draft">' + escHtml(story.category.toUpperCase()) + '</span>' : '');
   document.getElementById('edit-story-btn').href = 'kathakar-edit-story.html?storyId=' + encodeURIComponent(storyId);
@@ -859,7 +900,8 @@ async function loadChapters(storyId) {
   tbody.innerHTML = '<tr class="loading-row"><td colspan="6"><span class="spinner"></span></td></tr>';
   document.getElementById('chapter-count').textContent = '…';
   try {
-    var snap = await db.collection('episodes').where('storyId', '==', storyId).get();
+    var snap = await db.collection('episodes').where('storyId', '==', storyId)
+      .where('authorId', '==', currentUser.uid).get();
     chapters = snap.docs.map(function(d) { return Object.assign({ id: d.id }, d.data()); });
     document.getElementById('chapter-count').textContent = chapters.length;
     renderChaptersTable();
@@ -1103,14 +1145,12 @@ async function deleteChapter(epId, chNum) {
   if (!confirm('Delete Chapter ' + chNum + '? This cannot be undone.')) return;
   try {
     await db.collection('episodes').doc(epId).delete();
-    // Update story totalEpisodes
+    // Recount published chapters (a deleted draft used to lower the count too) and
+    // hide the story again if its last published chapter is gone
     if (selectedStoryId) {
-      await db.collection('stories').doc(selectedStoryId).update({
-        totalEpisodes: firebase.firestore.FieldValue.increment(-1),
-        updatedAt: firebase.firestore.Timestamp.now()
-      });
+      var sync  = await syncStoryChapterState(db, selectedStoryId);
       var story = stories.find(function(s) { return s.id === selectedStoryId; });
-      if (story) story.totalEpisodes = Math.max(0, (story.totalEpisodes || 0) - 1);
+      if (story) { story.totalEpisodes = sync.published; story.status = sync.status; refreshStoryStatusUi(story); }
     }
     chapters = chapters.filter(function(c) { return c.id !== epId; });
     document.getElementById('chapter-count').textContent = chapters.length;
@@ -1159,8 +1199,10 @@ function goToEditStory(event) {
 function goToAddChapter(event) {
   event.preventDefault();
   if (!selectedStoryId) { showToast('Select a story first', 'error'); return; }
-  var story = stories.find(function(s) { return s.id === selectedStoryId; });
-  var nextNum = story ? (story.totalEpisodes || 0) + 1 : 1;
+  // Highest chapter number + 1 — the published count repeated numbers when drafts existed
+  var maxNum = 0;
+  chapters.forEach(function(c) { if ((c.chapterNumber || 0) > maxNum) maxNum = c.chapterNumber || 0; });
+  var nextNum = maxNum + 1;
   window.location.href = 'kathakar-add-chapter.html?storyId=' + encodeURIComponent(selectedStoryId) + '&chapterNum=' + nextNum;
 }
 
@@ -1294,47 +1336,69 @@ function renderAnalytics() {
 function renderSettings() {
   var story = stories.find(function(s) { return s.id === selectedStoryId; });
   if (!story) return;
-  var isPublished = story.status === 'PUBLISHED';
+  var status      = String(story.status || 'DRAFT').toUpperCase();
+  var isPublished = status === 'PUBLISHED';
   var labelEl = document.getElementById('visibility-label');
   var descEl  = document.getElementById('visibility-desc');
   var btnEl   = document.getElementById('visibility-btn');
-  if (labelEl) labelEl.textContent = isPublished ? 'Story is Published' : 'Story is Hidden (Draft)';
-  if (descEl)  descEl.textContent  = isPublished
-    ? 'Your story is visible to readers on the platform.'
-    : 'Your story is hidden from readers. Publish it to make it visible.';
+  var label, desc;
+  if (status === 'PUBLISHED') {
+    label = 'Story is Published'; desc = 'Your story is visible to readers on the platform.';
+  } else if (status === 'UNPUBLISHED') {
+    label = 'Story is Hidden'; desc = 'You hid this story. Readers can\'t see it until you publish it again.';
+  } else if (status === 'SUSPENDED') {
+    label = 'Story is Suspended'; desc = 'An admin suspended this story for breaking the content policy.';
+  } else {
+    label = 'Story is a Draft'; desc = 'It goes live automatically when you publish its first chapter.';
+  }
+  if (labelEl) labelEl.textContent = label;
+  if (descEl)  descEl.textContent  = desc;
   if (btnEl) {
     btnEl.textContent  = isPublished ? 'Unpublish' : 'Publish';
     btnEl.className    = 'toggle-btn ' + (isPublished ? 'unpublish' : 'publish');
-    btnEl.disabled     = false;
+    btnEl.disabled     = status === 'SUSPENDED';
   }
 }
 
 async function togglePublishStatus() {
   var story = stories.find(function(s) { return s.id === selectedStoryId; });
   if (!story) return;
-  var newStatus = story.status === 'PUBLISHED' ? 'DRAFT' : 'PUBLISHED';
+  if (String(story.status).toUpperCase() === 'SUSPENDED') { showToast('This story was suspended by an admin', 'error'); return; }
+  var hide = story.status === 'PUBLISHED';
+  var publishedCount = chapters.filter(function(c) { return c.status === 'PUBLISHED'; }).length;
+  if (!hide && publishedCount === 0) {
+    showToast('Publish at least one chapter first — readers only see stories with a published chapter', 'error');
+    return;
+  }
+  // UNPUBLISHED (not DRAFT): the app treats DRAFT as "no chapters yet" and would re-publish it
+  var newStatus = hide ? 'UNPUBLISHED' : 'PUBLISHED';
   var btnEl = document.getElementById('visibility-btn');
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = '…'; }
   try {
-    await db.collection('stories').doc(selectedStoryId).update({
-      status: newStatus,
-      updatedAt: firebase.firestore.Timestamp.now()
-    });
+    var upd = { status: newStatus, updatedAt: firebase.firestore.Timestamp.now() };
+    if (!hide) upd.totalEpisodes = publishedCount;
+    await db.collection('stories').doc(selectedStoryId).update(upd);
     story.status = newStatus;
-    renderSettings();
-    renderStoryList();
-    // Refresh panel pills
-    var lang = LANG_MAP[story.language] || (story.language || '').toUpperCase().substring(0,2);
-    var statusClass = newStatus === 'PUBLISHED' ? 'pill-pub' : 'pill-draft';
-    document.getElementById('panel-pills').innerHTML =
-      '<span class="pill ' + statusClass + '">' + escHtml(newStatus) + '</span>'
-      + (lang ? ' <span class="pill pill-lang">' + escHtml(lang) + '</span>' : '')
-      + (story.category ? ' <span class="pill pill-draft">' + escHtml(story.category.toUpperCase()) + '</span>' : '');
-    showToast(newStatus === 'PUBLISHED' ? 'Story published' : 'Story unpublished', 'success');
+    if (!hide) story.totalEpisodes = publishedCount;
+    refreshStoryStatusUi(story);
+    showToast(newStatus === 'PUBLISHED' ? 'Story is visible to readers' : 'Story hidden from readers', 'success');
   } catch (e) {
     showToast('Failed: ' + e.message, 'error');
     renderSettings();
   }
+}
+
+// Settings card, sidebar list and header pills after the story's status changed
+function refreshStoryStatusUi(story) {
+  renderSettings();
+  renderStoryList();
+  var lang = LANG_MAP[story.language] || (story.language || '').toUpperCase().substring(0,2);
+  var statusClass = story.status === 'PUBLISHED' ? 'pill-pub' : 'pill-draft';
+  var pills = document.getElementById('panel-pills');
+  if (pills) pills.innerHTML =
+    '<span class="pill ' + statusClass + '">' + escHtml(statusLabel(story.status)) + '</span>'
+    + (lang ? ' <span class="pill pill-lang">' + escHtml(lang) + '</span>' : '')
+    + (story.category ? ' <span class="pill pill-draft">' + escHtml(story.category.toUpperCase()) + '</span>' : '');
 }
 
 // ── Delete story (2-step modal) ───────────────────────────────────────────────
@@ -1373,6 +1437,14 @@ async function executeDeleteStory() {
     }
     // Delete the story doc
     await db.collection('stories').doc(selectedStoryId).delete();
+    // Profile story count, best effort and never below 0
+    try {
+      var userRef = db.collection('users').doc(currentUser.uid);
+      await db.runTransaction(async function(t) {
+        var u = await t.get(userRef);
+        if (u.exists) t.update(userRef, { storiesCount: Math.max(0, (u.data().storiesCount || 0) - 1) });
+      });
+    } catch (_) {}
     // Update local state
     stories   = stories.filter(function(s) { return s.id !== selectedStoryId; });
     selectedStoryId = null;

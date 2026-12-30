@@ -578,6 +578,20 @@ function generateSearchTokens(title, authorName) {
 }
 
 // ── Save / Create story ───────────────────────────────────────────────────────
+// Uploads the chosen cover. If it fails, the story is still saved (keeping the old cover) —
+// a failed upload used to abort the whole save and lose everything the writer typed.
+async function uploadCoverSafely(id, fallbackUrl) {
+  try {
+    showToast('Uploading cover…', 'info');
+    const ref = storage.ref('story_covers/' + id + '.jpg');
+    await ref.put(coverFile);
+    return await ref.getDownloadURL();
+  } catch (e) {
+    showToast('Cover upload failed — saving the story without the new cover. (' + e.message + ')', 'error');
+    return fallbackUrl || '';
+  }
+}
+
 async function saveStory() {
   const title    = (document.getElementById('story-title-input').value || '').trim();
   const desc     = (document.getElementById('story-desc-input').value || '').trim();
@@ -603,12 +617,7 @@ async function saveStory() {
 
     if (storyId) {
       // ── Edit mode ────────────────────────────────────────────────────────────
-      if (coverFile) {
-        showToast('Uploading cover…', 'info');
-        const ref = storage.ref('story_covers/' + storyId + '.jpg');
-        await ref.put(coverFile);
-        coverUrl = await ref.getDownloadURL();
-      }
+      if (coverFile) coverUrl = await uploadCoverSafely(storyId, coverUrl);
       const updateData = {
         title, description: desc, category, language, tags,
         searchTokens, updatedAt: now
@@ -623,12 +632,7 @@ async function saveStory() {
       // ── Create mode ──────────────────────────────────────────────────────────
       const storyRef = db.collection('stories').doc();
       const newId = storyRef.id;
-      if (coverFile) {
-        showToast('Uploading cover…', 'info');
-        const ref = storage.ref('story_covers/' + newId + '.jpg');
-        await ref.put(coverFile);
-        coverUrl = await ref.getDownloadURL();
-      }
+      if (coverFile) coverUrl = await uploadCoverSafely(newId, coverUrl);
       await storyRef.set({
         storyId:       newId,
         title,
